@@ -177,6 +177,3 @@ Frontend will be available at `http://localhost:5173`
 - Demo data is used for dashboard/analytics when no real history exists
 - This is a decision-support tool, not an automated lending decision system
 
-## 📄 License
-
-MIT License — Built for portfolio demonstration.
