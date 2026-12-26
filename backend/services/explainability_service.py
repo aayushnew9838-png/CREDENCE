@@ -8,6 +8,30 @@ try:
 except Exception:
     SHAP_AVAILABLE = False
 
+CATEGORICAL = ["person_home_ownership", "loan_intent", "loan_grade",
+               "cb_person_default_on_file"]
+
+
+def group_features(feature_names, values, applicant):
+    """Add one-hot columns back into one entry per original field."""
+    totals = {}
+    for name, value in zip(feature_names, values):
+        name = str(name)
+        prefix, sep, clean = name.rpartition("__")
+        for c in CATEGORICAL:
+            if clean.startswith(c + "_"):
+                # label with the applicant's real category, e.g. cat__loan_grade_E
+                name = f"{prefix}{sep}{c}_{applicant[c]}"
+                clean = c
+                break
+        entry = totals.setdefault(clean, {
+            "feature": name,
+            "total": 0.0,
+            "applicant_value": applicant.get(clean),
+        })
+        entry["total"] += float(value)
+    return list(totals.values())
+
 
 class ExplainabilityService:
     def __init__(self, model):
@@ -23,16 +47,6 @@ class ExplainabilityService:
             self.explainer = shap.TreeExplainer(classifier)
         except Exception:
             self.explainer = None
-
-    def _lookup_applicant_value(self, raw_name: str, data: Dict[str, Any]):
-        clean = raw_name.replace('num__', '').replace('cat__', '')
-        if clean in data:
-            return data[clean]
-        for key, val in data.items():
-            if clean.startswith(f"{key}_"):
-                cat_val = clean[len(key) + 1:]
-                return 'Active' if str(val) == cat_val else 'Inactive'
-        return None
 
     def explain_prediction(self, data: Dict[str, Any]) -> Dict[str, Any]:
         try:
@@ -63,52 +77,47 @@ class ExplainabilityService:
                 base_val = float(ev[1]) if isinstance(ev, (list, np.ndarray)) and len(ev) > 1 else float(ev)
 
                 contributions = []
-                for name, val in zip(feature_names_out, vals):
+                for item in group_features(feature_names_out, vals, data):
+                    val = item["total"]
                     contributions.append({
-                        "feature": str(name),
-                        "contribution": float(val),
-                        "importance": float(abs(val)),
-                        "direction": "increases_risk" if float(val) >= 0 else "decreases_risk",
-                        "applicant_value": self._lookup_applicant_value(str(name), data),
+                        "feature": item["feature"],
+                        "contribution": val,
+                        "importance": abs(val),
+                        "direction": "increases_risk" if val >= 0 else "decreases_risk",
+                        "applicant_value": item["applicant_value"],
                     })
 
-                contributions.sort(key=lambda x: abs(x["contribution"]), reverse=True)
-                top = contributions[:12]
+                contributions.sort(key=lambda x: x["importance"], reverse=True)
 
-                up = [c for c in top if c["contribution"] > 0]
-                down = [c for c in top if c["contribution"] < 0]
+                up = [c for c in contributions if c["contribution"] > 0]
+                down = [c for c in contributions if c["contribution"] < 0]
                 parts = []
-                if up:
-                    parts.append(
-                        f"Top upward risk driver: {up[0]['feature'].replace('num__', '').replace('cat__', '').replace('_', ' ')} ({up[0]['contribution'] * 100:+.1f} pts)."
-                    )
-                if down:
-                    parts.append(
-                        f"Top offsetting factor: {down[0]['feature'].replace('num__', '').replace('cat__', '').replace('_', ' ')} ({down[0]['contribution'] * 100:+.1f} pts)."
-                    )
+                for title, group in (("Top upward risk driver", up), ("Top offsetting factor", down)):
+                    if group:
+                        label = group[0]['feature'].split('__')[-1].replace('_', ' ')
+                        parts.append(f"{title}: {label} ({group[0]['contribution'] * 100:+.1f} pts).")
                 summary = " ".join(parts) or "Prediction aligns closely with the baseline prior."
 
                 return {
                     "method": "SHAP TreeExplainer (RandomForest)",
                     "base_value": base_val,
-                    "contributions": top,
+                    "contributions": contributions,
                     "summary": summary,
                 }
 
             # Fallback to global RandomForest feature importances
-            importances = classifier.feature_importances_
             contributions = [
                 {
-                    "feature": str(name),
-                    "importance": float(imp),
-                    "applicant_value": self._lookup_applicant_value(str(name), data),
+                    "feature": item["feature"],
+                    "importance": item["total"],
+                    "applicant_value": item["applicant_value"],
                 }
-                for name, imp in zip(feature_names_out, importances)
+                for item in group_features(feature_names_out, classifier.feature_importances_, data)
             ]
             contributions.sort(key=lambda x: x["importance"], reverse=True)
             return {
                 "method": "Global Feature Importance (RandomForest)",
-                "contributions": contributions[:12],
+                "contributions": contributions,
                 "summary": "Local SHAP unavailable; displaying global RandomForest feature weights.",
             }
         except Exception as e:
