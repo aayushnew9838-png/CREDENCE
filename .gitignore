@@ -1,0 +1,8 @@
+node_modules/
+frontend/credence/dist/
+frontend/credence/.env
+__pycache__/
+*.pyc
+credence.db
+backend/uploads/*
+!backend/uploads/.gitkeep
